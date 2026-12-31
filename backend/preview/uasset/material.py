@@ -197,4 +197,4 @@ def surface_look(path: Path | str, resolve: Callable[[str], Optional[Path]],
     if "texture" in found or "color" in found:
         found["how"] = "graph"
         return found
-    return {"why": "its colour comes from nodes the preview does not follow", "blend": found["blend"]}
+    return {"why": "its color comes from nodes the preview does not follow", "blend": found["blend"]}

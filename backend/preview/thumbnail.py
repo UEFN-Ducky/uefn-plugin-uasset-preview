@@ -93,6 +93,8 @@ def extract_source_image(path: Path | str) -> Optional[bytes]:
             if not name.lower().endswith(_IMAGE_EXT):
                 continue
             stripped = re.sub(r"^(\.\./)+", "", name)
+            if stripped.replace("\\", "/").startswith("//") and Path(stripped).anchor != asset.anchor:
+                continue  # a server the file names: Windows would sign in there just to look
             # An absolute name wins the join, so the first candidate covers that too.
             for candidate in (asset.parent / name, Path(asset.anchor) / stripped):
                 try:

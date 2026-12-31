@@ -33,6 +33,44 @@ test("mesh details from a file are shown as text", () => {
   assert.ok(!box.innerHTML.includes("<img"));
 });
 
+test("a thumbnail's board is cleared, also when it is not square, and grey art stays", () => {
+  const window = {};
+  vm.runInNewContext(read("thumbnail.js"), { window });
+  const { clearBoard } = window.UassetThumbnail;
+  for (const [w, h] of [[256, 256], [256, 233], [204, 228], [256, 62], [97, 116]]) {
+    const px = new Uint8ClampedArray(w * h * 4).fill(255), art = [];
+    // how much of a pixel lies in light fields, one side at a time: 1 = light, 0 = dark, between = both
+    const light = (i, size) => {
+      const from = (i * 16) / size, to = ((i + 1) * 16) / size, cut = Math.min(to, Math.floor(from) + 1);
+      return (((Math.floor(from) & 1) ^ 1) * (cut - from) + (Math.floor(from) & 1) * (to - cut)) / (to - from);
+    };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4, a = light(x, w), b = light(y, h);
+      const noise = ((x * 31 + y * 17) % 9) - 4; // most thumbnails are JPEGs
+      px.fill(Math.round(64 + 64 * (a * b + (1 - a) * (1 - b))) + noise, o, o + 3);
+      if (x > w / 3 && x < w / 2) { px.fill(98, o, o + 3); art.push(o); } // mid grey, between the board's two greys
+      if (x >= w / 2 && x < (w * 2) / 3) { px.set([230, 40, 40], o); art.push(o); }
+      // art shaded through all greys, which comes close to the board's in places, in a black outline
+      const inArt = Math.min(x - (w * 2) / 3, (w * 5) / 6 - x);
+      if (inArt >= 0) { px.fill(inArt < 3 ? 5 : 20 + ((x * 5 + y * 3) % 180), o, o + 3); art.push(o); }
+    }
+    assert.equal(clearBoard(px, w, h), true, `${w}x${h}`);
+    const kept = new Set(art);
+    let left = 0, lost = 0;
+    for (let o = 0; o < px.length; o += 4) {
+      if (kept.has(o)) lost += px[o + 3] < 255; else left += px[o + 3] > 0;
+    }
+    assert.equal(left, 0, `${w}x${h}: board left`);
+    assert.ok(lost <= art.length / 100, `${w}x${h}: ${lost} of ${art.length} pixels of the art lost`); // where it touches the board
+  }
+  // pictures without a board stay as they are: one flat grey, and art that has both greys all over
+  for (const grey of [() => 128, (o) => (((o >> 2) * 7919) % 13 < 6 ? 128 : 64)]) {
+    const px = new Uint8ClampedArray(64 * 64 * 4).map((_, o) => grey(o)), before = px.slice();
+    assert.equal(clearBoard(px, 64, 64), false);
+    assert.deepEqual(px, before);
+  }
+});
+
 function element() {
   const kids = [];
   return {

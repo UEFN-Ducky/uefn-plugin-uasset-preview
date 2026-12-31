@@ -128,6 +128,7 @@
   </details>
 </div>
 <script src="viewer.bundle.js"></script>
+<script src="thumbnail.js"></script>
 <script src="umg/material.js"></script>
 <script src="sound.js"></script>
 <script src="niagara_sim.js"></script>
@@ -200,7 +201,7 @@
     document.getElementById("btn-mesh").hidden = !r.supports_mesh_preview;
     document.getElementById("btn-mat").hidden = !r.supports_material_preview;
     document.getElementById("btn-tex").hidden = !r.supports_texture_preview;
-    if (!r.listener_online) setBanner("UEFN offline — showing the source image or saved thumbnail. Start UEFN for the full preview.");
+    if (!r.listener_online) setBanner("UEFN offline — showing what the saved file holds. Start UEFN for the full preview.");
     else setBanner("");
   }
 
@@ -224,7 +225,7 @@
       if (!asset || !asset.url) { resolve(null); return; }
       var img = new Image();
       img.crossOrigin = "anonymous"; // the panel is sandboxed: pixels are readable only through CORS
-      img.onload = function () { resolve(img); }; // a thumbnail keeps its baked checkerboard (the app decodes full textures)
+      img.onload = function () { resolve(asset.quality === "thumbnail" ? window.UassetThumbnail.clean(img) : img); };
       img.onerror = function () { resolve(null); };
       img.src = asset.url;
     });
@@ -398,12 +399,12 @@
     row("Collision", info.custom_collision ? "custom" : "default" + (info.lod_for_collision != null ? " (LOD " + info.lod_for_collision + ")" : ""));
     if (info.uv_channels != null) row("UV channels", info.uv_channels);
     var mats = (res.slots || []).map(function (s) {
-      var look = s.textured ? "texture " + escapeHtml(s.texture || "") : s.color ? '<span class="swatch" style="background:' + srgbHex(s.color) + '"></span>colour' : "";
+      var look = s.textured ? "texture " + escapeHtml(s.texture || "") : s.color ? '<span class="swatch" style="background:' + srgbHex(s.color) + '"></span>color' : "";
       var how = s.how === "parameter name" ? " (guessed from the parameter name)" : "";
-      var why = s.why ? ' <span class="why">\u2014 grey: ' + escapeHtml(s.why) + "</span>" : "";
+      var why = s.why ? ' <span class="why">\u2014 gray: ' + escapeHtml(s.why) + "</span>" : "";
       return "<li><strong>" + escapeHtml(s.slot || "?") + "</strong>: " + escapeHtml(s.material || "no material") + (look ? " \u2014 " + look + how : "") + why + "</li>";
     });
-    box.innerHTML = "<dl>" + rows.join("") + "</dl>" + (mats.length ? "<div>Materials (base colour only):</div><ul>" + mats.join("") + "</ul>" : "");
+    box.innerHTML = "<dl>" + rows.join("") + "</dl>" + (mats.length ? "<div>Materials (base color only):</div><ul>" + mats.join("") + "</ul>" : "");
     box.hidden = false;
   }
   async function startMesh() {

@@ -442,6 +442,22 @@ def test_offline_texture_falls_back_to_embedded_thumbnail(monkeypatch, tmp_path)
     assert tex["ok"] is True and tex["from_embedded_thumbnail"] is True, tex
 
 
+def test_source_image_on_a_server_the_file_names_is_not_opened(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from .thumbnail import extract_source_image
+
+    opened = []
+    for name in ("//server.example/share/T_Day.png", "..///server.example/share/T_Day.png"):
+        asset = _texture_asset(tmp_path / name[:4].replace("/", "_"), name, "")
+        read = Path.read_bytes
+        monkeypatch.setattr(Path, "read_bytes", lambda self: opened.append(self) or read(self))
+        assert extract_source_image(asset) is None
+        assert opened == [asset]
+        opened.clear()
+        monkeypatch.undo()
+
+
 def test_source_image_skipped_when_edited_since_import(tmp_path):
     from .thumbnail import extract_source_image
 

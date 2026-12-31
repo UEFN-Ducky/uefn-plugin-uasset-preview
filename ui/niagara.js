@@ -76,7 +76,7 @@
     emitters.forEach(function (e) {
       var card = el("div", "ns-card" + (e.enabled ? "" : " off"));
       var title = el("div", "ns-card-title");
-      if (e.particle_color) title.appendChild(swatch(e.particle_color, "particle colour " + format(e.particle_color)));
+      if (e.particle_color) title.appendChild(swatch(e.particle_color, "particle color " + format(e.particle_color)));
       title.appendChild(el("strong", "", e.name || "?"));
       [e.enabled ? null : "off", e.sim, e.local_space ? "local space" : null].forEach(function (b) { if (b) title.appendChild(el("span", "ns-badge", b)); });
       card.appendChild(title);

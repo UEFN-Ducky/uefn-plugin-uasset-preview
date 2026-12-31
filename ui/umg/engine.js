@@ -16,46 +16,6 @@
   function mul(a, b) { return [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]]; }
   function isWhite(c) { return c[0] >= 0.999 && c[1] >= 0.999 && c[2] >= 0.999; }
 
-  /* Content Browser thumbnails bake Unreal's grey checkerboard where the asset is
-   * transparent. Find that board (two flat greys on a regular grid) and turn it back
-   * into transparency. Returns the image untouched when no board is found. */
-  function removeChecker(img) {
-    try {
-      var w = img.naturalWidth, h = img.naturalHeight, c = document.createElement("canvas");
-      c.width = w; c.height = h;
-      var x = c.getContext("2d", { willReadFrequently: true });
-      x.drawImage(img, 0, 0);
-      var data = x.getImageData(0, 0, w, h), px = data.data, cell = Math.max(1, Math.round(w / 16));
-      var hist = [{}, {}];
-      for (var y = 0; y < h; y += 2) for (var i = 0; i < w; i += 2) {
-        var o = (y * w + i) * 4, r = px[o], g = px[o + 1], b = px[o + 2];
-        if (Math.abs(r - g) > 6 || Math.abs(g - b) > 6) continue;
-        var bucket = hist[(Math.floor(i / cell) + Math.floor(y / cell)) & 1], key = g >> 2;
-        bucket[key] = (bucket[key] || 0) + 1;
-      }
-      var mode = hist.map(function (b) {
-        var best = -1, count = 0;
-        Object.keys(b).forEach(function (k) { if (b[k] > count) { count = b[k]; best = +k; } });
-        return { grey: best * 4 + 2, count: count };
-      });
-      var sampled = (w / 2) * (h / 2) / 2;
-      if (mode[0].count < sampled * 0.04 || mode[1].count < sampled * 0.04 || Math.abs(mode[0].grey - mode[1].grey) < 24) return img;
-      var tol = 14;
-      for (y = 0; y < h; y++) for (i = 0; i < w; i++) {
-        o = (y * w + i) * 4;
-        var want = mode[(Math.floor(i / cell) + Math.floor(y / cell)) & 1].grey, other = mode[((Math.floor(i / cell) + Math.floor(y / cell)) & 1) ^ 1].grey;
-        var d = Math.max(Math.abs(px[o] - want), Math.abs(px[o + 1] - want), Math.abs(px[o + 2] - want));
-        // cell borders blur into the other grey in JPEG thumbnails
-        var d2 = Math.max(Math.abs(px[o] - other), Math.abs(px[o + 1] - other), Math.abs(px[o + 2] - other));
-        var near = Math.min(d, (i % cell < 2 || i % cell > cell - 3 || y % cell < 2 || y % cell > cell - 3) ? d2 : 255);
-        if (near <= tol) px[o + 3] = 0; else if (near < tol * 2) px[o + 3] = Math.round(255 * (near - tol) / tol);
-      }
-      x.putImageData(data, 0, 0);
-      c.naturalWidth = w; c.naturalHeight = h;
-      return c;
-    } catch (e) { return img; }
-  }
-
   function isBlack(img) {
     try {
       var c = document.createElement("canvas");
@@ -218,7 +178,7 @@
         // A material whose thumbnail is plain black is a see-through one (Unreal
         // previews translucency over black): draw nothing rather than a black box.
         if (a.quality === "thumbnail" && a.kind === "material" && isBlack(img)) images[key] = "clear";
-        else images[key] = a.quality === "thumbnail" ? removeChecker(img) : img;
+        else images[key] = a.quality === "thumbnail" ? window.UassetThumbnail.clean(img) : img;
         clearTints(); invalidate();
       };
       img.onerror = function () { images[key] = "missing"; invalidate(); };

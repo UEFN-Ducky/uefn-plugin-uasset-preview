@@ -265,7 +265,7 @@ class _Builder:
         elif kind == "Button":
             if variant in ("loud", "regular", "quiet"):
                 self.warn("Epic's UEFN button look (Loud / Regular / Quiet) lives in Fortnite content: "
-                          "its colours and font are approximated.")
+                          "its colors and font are approximated.")
             p.update(text=str(props.get("Text") or "") if not isinstance(props.get("Text"), Raw) else "",
                      min_width=float(props.get("MinWidth") or 0), min_height=float(props.get("MinHeight") or 0))
             style = props.get("WidgetStyle") if isinstance(props.get("WidgetStyle"), dict) else {}
