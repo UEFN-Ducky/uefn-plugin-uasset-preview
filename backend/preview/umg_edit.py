@@ -6,32 +6,50 @@ replace the file in one step. A failed check never touches the file.
 
 from __future__ import annotations
 
+import hashlib
 import os
-import shutil
+import struct
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
-from .paths_plugin import cache_root
-from .uasset import ReadError, load_package
+from .host import ask_uefn, backup_root, project_file
+from .uasset import ReadError, load_header, load_package
 from .uasset.props import export_properties
+from .uasset.resolve import asset_under
 from .uasset.writer import EditError, apply_edits
 
-_BACKUP_DIR = "umg_backups"
 _KEEP_BACKUPS = 20
 
 
-def _backup_dir(file: Path) -> Path:
-    import hashlib
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
 
-    key = hashlib.sha256(str(file.resolve()).lower().encode()).hexdigest()[:16]
-    path = cache_root(for_write=True) / _BACKUP_DIR / f"{file.stem}-{key}"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+
+def _backup_dir(file: Path) -> Optional[Path]:
+    root = backup_root()
+    return root / f"{file.stem}-{_digest(str(file.resolve()).lower().encode())}" if root else None
 
 
 def _backups(file: Path) -> list[Path]:
-    return sorted(_backup_dir(file).glob("*.uasset"))
+    """Oldest first. A copy is called ``<time>-<digest of the bytes that replaced it>``."""
+    folder = _backup_dir(file)
+    return sorted(folder.glob("*.uasset")) if folder else []
+
+
+def _replace(file: Path, data: bytes, expected: bytes) -> None:
+    """``data`` becomes the file's content in one step, if it still holds ``expected``."""
+    temp = file.with_name(file.name + ".ducky-tmp")
+    try:
+        with open(temp, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        if file.read_bytes() != expected:
+            raise EditError(f"{file.stem} was changed by something else meanwhile. Nothing was written: reload it and try again.")
+        os.replace(temp, file)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def check_rewrite(old: bytes, new: bytes, edited: set[str]) -> None:
@@ -97,8 +115,7 @@ def _content_dir(file: Path) -> Path | None:
 
 
 def _asset_file(content: Path, object_path: str) -> Path:
-    parts = object_path.split(".", 1)[0].strip("/").split("/")
-    return content.joinpath(*parts[1:]).with_suffix(".uasset")
+    return asset_under(content, object_path.split(".", 1)[0].strip("/").split("/")[1:])
 
 
 def _with_asset_classes(file: Path, edits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -119,12 +136,12 @@ def _with_asset_classes(file: Path, edits: list[dict[str, Any]]) -> list[dict[st
 
 def find_images(file: Path, query: str, limit: int = 40) -> list[dict[str, str]]:
     """Textures and materials of the widget's project whose file name contains ``query``."""
-    from .uasset import load_package, main_asset_class
+    from .uasset import main_asset_class
 
     content = _content_dir(file)
     if content is None:
         return []
-    mount = load_package(file).package_name.strip("/").split("/")[0]
+    mount = load_header(file).package_name.strip("/").split("/")[0]
     needle = (query or "").strip().lower()
     out: list[dict[str, str]] = []
     scanned = 0
@@ -150,6 +167,9 @@ def save_edits(file: Path, edits: list[dict[str, Any]]) -> dict[str, Any]:
         return {"ok": False, "error": "Nothing to save."}
     if len(edits) > 2000:
         return {"ok": False, "error": "Too many edits in one save."}
+    folder = _backup_dir(file)
+    if folder is None:
+        return {"ok": False, "error": "This UEFN Ducky is too old to keep a copy of the widget first. Update the app, then save again."}
     try:
         old = file.read_bytes()
         edits = _with_asset_classes(file, edits)
@@ -159,20 +179,23 @@ def save_edits(file: Path, edits: list[dict[str, Any]]) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
     except OSError as exc:
         return {"ok": False, "error": f"Could not read the file: {exc}"}
+    except (struct.error, ValueError, TypeError, AttributeError, LookupError) as exc:  # a damaged file, a malformed edit
+        return {"ok": False, "error": f"This widget cannot be edited here ({exc}). Nothing was written."}
     if new == old:
         return {"ok": True, "unchanged": True}
-    backup = _backup_dir(file) / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1000000:06d}.uasset"
-    temp = file.with_name(file.name + ".ducky-tmp")
+    seconds, rest = divmod(time.time_ns(), 1_000_000_000)  # the names sort by time: undo takes the last one
+    backup = folder / f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime(seconds))}-{rest:09d}-{_digest(new)}.uasset"
     try:
-        shutil.copy2(file, backup)
-        temp.write_bytes(new)
-        os.replace(temp, file)
-    except OSError as exc:
-        for leftover in (temp, backup):  # nothing changed: no backup of an unchanged file either
-            try:
-                leftover.unlink()
-            except OSError:
-                pass
+        folder.mkdir(parents=True, exist_ok=True)
+        backup.write_bytes(old)
+        _replace(file, new, old)
+    except (OSError, EditError) as exc:
+        try:
+            backup.unlink(missing_ok=True)  # nothing changed: no backup of an unchanged file either
+        except OSError:
+            pass
+        if isinstance(exc, EditError):
+            return {"ok": False, "error": str(exc)}
         return {"ok": False, "error": f"Could not write the file (is it open or read-only?): {exc}"}
     for stale in _backups(file)[:-_KEEP_BACKUPS]:
         try:
@@ -183,23 +206,21 @@ def save_edits(file: Path, edits: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def restore_last(file: Path) -> dict[str, Any]:
-    """Put back the copy made by the most recent save."""
+    """Put back the copy made by the most recent save, unless the file was changed after that save."""
     backups = _backups(file)
     if not backups:
         return {"ok": False, "error": "No backup for this widget."}
     latest = backups[-1]
     try:
-        shutil.copy2(latest, file)
+        current = file.read_bytes()
+        if _digest(current) != latest.stem.rsplit("-", 1)[-1]:
+            return {"ok": False, "error": f"{file.stem} was changed after that save, for example in UEFN. Undoing it would "
+                                          f"lose those changes, so nothing was done. The older version is still here: {latest}"}
+        _replace(file, latest.read_bytes(), current)
         latest.unlink()
-    except OSError as exc:
+    except (OSError, EditError) as exc:
         return {"ok": False, "error": f"Could not restore: {exc}"}
     return {"ok": True, "restored": str(latest), "remaining": len(backups) - 1}
-
-
-def _resolve(relative_path: str) -> Path:
-    from frontend.ui_web import project_files as pf
-
-    return Path(pf.resolve_project_file_path((relative_path or "").strip().replace("\\", "/")))
 
 
 # UEFN keeps a loaded package's file open, so Windows refuses to replace it ("access denied").
@@ -231,48 +252,53 @@ result = {{"reloaded": unreal.EditorAssetLibrary.load_asset({path!r}) is not Non
 
 
 def _uefn_python(code: str) -> dict[str, Any]:
-    from backend.bridge import post_command_to_listener
-    from frontend.settings import PANEL_LISTENER_PORT
-
-    out = post_command_to_listener(PANEL_LISTENER_PORT, "execute_python", {"code": code}, timeout=60.0)
+    out = ask_uefn("execute_python", {"code": code}, 60.0)
     if not isinstance(out, dict) or out.get("stderr"):
         raise RuntimeError(str((out or {}).get("stderr") or "no answer")[-300:])
     return out.get("result") or {}
 
 
 def save_umg_edits(relative_path: str, edits: Any, save_in_uefn_first: bool = False) -> dict[str, Any]:
-    from .service import _listener_online
+    edits = edits if isinstance(edits, list) else []
+    return _write_with_uefn(relative_path, lambda file: save_edits(file, edits), bool(save_in_uefn_first),
+                            "Use \"Save in UEFN, then apply\" to keep UEFN's version and put these changes on top of it.")
+
+
+def restore_umg_backup(relative_path: str) -> dict[str, Any]:
+    return _write_with_uefn(relative_path, restore_last, False, "Close it in UEFN without saving, then undo again.")
+
+
+def _write_with_uefn(relative_path: str, write: Callable[[Path], dict[str, Any]], save_first: bool,
+                     when_dirty: str) -> dict[str, Any]:
+    """``write(file)`` while UEFN, if it is open, has let go of the widget; UEFN loads it again after."""
+    from .service import _listener_online, asset_path_of
 
     try:
-        file = _resolve(relative_path)
+        file = project_file(relative_path)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
     if not file.is_file() or file.suffix.lower() != ".uasset":
         return {"ok": False, "error": f"Not a .uasset file: {relative_path}"}
-    edits = edits if isinstance(edits, list) else []
     if not _listener_online():
-        return save_edits(file, edits)
-    from .service import asset_path_of
-
+        return write(file)
     path = asset_path_of(relative_path)
     try:
-        state = _uefn_python(_RELEASE.format(path=path, save_first=bool(save_in_uefn_first)))
+        state = _uefn_python(_RELEASE.format(path=path, save_first=save_first))
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"UEFN is open but did not answer, so the widget was not written: {exc}"}
     if state.get("dirty"):
         # UEFN marks a widget changed as soon as its designer opens it, so this is common
         return {"ok": False, "dirty_in_uefn": True,
                 "error": f"{file.stem} has unsaved changes in UEFN (opening it in UEFN's designer is enough). "
-                         "Nothing was written. Use \"Save in UEFN, then apply\" to keep UEFN's version and put "
-                         "these changes on top of it."}
+                         f"Nothing was written. {when_dirty}"}
     if state.get("loaded") and (not state.get("unloaded") or state.get("still_loaded")):
         try:
             _uefn_python(_RELOAD.format(path=path))
         except Exception:  # noqa: BLE001
             pass
         return {"ok": False, "error": f"UEFN keeps {file.stem} loaded (another open widget or level uses it). "
-                                      "Close what uses it in UEFN, then save again; nothing was written."}
-    result = save_edits(file, edits)
+                                      "Close what uses it in UEFN, then try again; nothing was written."}
+    result = write(file)
     if state.get("saved_in_uefn"):
         result["saved_in_uefn"] = True
     if state.get("loaded"):
@@ -285,23 +311,15 @@ def save_umg_edits(relative_path: str, edits: Any, save_in_uefn_first: bool = Fa
     return result
 
 
-def restore_umg_backup(relative_path: str) -> dict[str, Any]:
-    try:
-        file = _resolve(relative_path)
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)}
-    return restore_last(file)
-
-
 def find_umg_images(relative_path: str, query: str) -> dict[str, Any]:
     try:
-        return {"ok": True, "images": find_images(_resolve(relative_path), str(query or ""))}
+        return {"ok": True, "images": find_images(project_file(relative_path), str(query or ""))}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc), "images": []}
 
 
 def umg_backup_count(relative_path: str) -> dict[str, Any]:
     try:
-        return {"ok": True, "count": len(_backups(_resolve(relative_path)))}
+        return {"ok": True, "count": len(_backups(project_file(relative_path)))}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc), "count": 0}

@@ -9,10 +9,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .uasset import ReadError, load_package
+from .host import cache_folder, project_file
+from .uasset import ReadError, load_header
 from .uasset.material import material_graph
 from .uasset.umg_spec import project_resolver
-from .umg_preview import _fill_image, content_dir_of
+from .umg_preview import _MEDIA_DIR, _fill_image, content_dir_of
 
 
 def build_material_shader(file: Path, *, online: bool = False) -> dict[str, Any]:
@@ -21,8 +22,9 @@ def build_material_shader(file: Path, *, online: bool = False) -> dict[str, Any]
     if content is None:
         return {"ok": False, "error": "The material is not inside a project Content folder."}
     resolve = project_resolver(content)
+    cache_folder(_MEDIA_DIR)
     try:
-        mount = load_package(file).package_name.strip("/").split("/", 1)[0]
+        mount = load_header(file).package_name.strip("/").split("/", 1)[0]
         graph = material_graph(file, resolve)
     except (ReadError, OSError, KeyError, IndexError, TypeError) as exc:
         return {"ok": False, "error": str(exc) or "the material could not be read"}
@@ -37,13 +39,10 @@ def build_material_shader(file: Path, *, online: bool = False) -> dict[str, Any]
 
 
 def load_material_shader(relative_path: str) -> dict[str, Any]:
-    from frontend.ui_web import project_files as pf
-
     from .service import _listener_online
 
-    rel = (relative_path or "").strip().replace("\\", "/")
     try:
-        file = Path(pf.resolve_project_file_path(rel))
+        file = project_file(relative_path)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
     if not file.is_file():

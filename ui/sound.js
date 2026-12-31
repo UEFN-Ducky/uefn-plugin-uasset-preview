@@ -5,6 +5,7 @@
   "use strict";
 
   var FRAME_MS = 1000 / 60 - 2; // playhead: 60 images a second are plenty
+  var MAX_STEPS = 2000; // nodes walked per play: a damaged cue can lead back into itself
   var MAX_GAIN = 1; // a cue may ask for x5: played at x1 (noted), never louder than the file
 
   function el(tag, cls, text) {
@@ -42,7 +43,7 @@
     host.appendChild(canvas); host.appendChild(bar); host.appendChild(notes); host.appendChild(list);
 
     var buffers = {}, ctx = null, sources = [], shown = null, startedAt = 0, endsAt = 0, raf = 0, drawnAt = 0;
-    var waves = data.waves || {}, paths = Object.keys(waves), played = 0;
+    var waves = data.waves || {}, paths = Object.keys(waves), played = 0, steps = 0;
 
     function note(text) {
       if (!text || notes.textContent.indexOf(text) >= 0) return;
@@ -124,7 +125,7 @@
     /* Schedules node `id` at `when` seconds from now; returns how long it lasts. */
     function playNode(id, when, volume, pitch, depth) {
       var node = (data.nodes || {})[id];
-      if (!node || depth > 40) return 0;
+      if (!node || depth > 40 || ++steps > MAX_STEPS) return 0;
       var p = node.p || {}, kids = node.children || [], i, longest = 0, total = 0;
       switch (node.op) {
         case "WavePlayer":
@@ -168,7 +169,7 @@
     }
     function start(fn) {
       stopAll();
-      notes.innerHTML = "";
+      notes.innerHTML = ""; steps = 0;
       var a = audio(), length = fn();
       startedAt = a.currentTime; endsAt = startedAt + length;
       draw(0); animate();

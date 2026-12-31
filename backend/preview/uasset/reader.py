@@ -10,14 +10,16 @@ class ReadError(ValueError):
 
 
 class Reader:
-    __slots__ = ("data", "pos")
+    __slots__ = ("data", "pos", "end", "depth")
 
     def __init__(self, data: bytes, pos: int = 0) -> None:
         self.data = data
         self.pos = pos
+        self.end = len(data)  # nothing is read past this (props.read_tagged narrows it to one value)
+        self.depth = 0  # structs inside structs (props.read_tagged)
 
     def _take(self, fmt: str, size: int):
-        if self.pos < 0 or self.pos + size > len(self.data):
+        if self.pos < 0 or self.pos + size > self.end:
             raise ReadError(f"read of {size} bytes at {self.pos} runs past the file")
         (value,) = struct.unpack_from(fmt, self.data, self.pos)
         self.pos += size
@@ -54,7 +56,7 @@ class Reader:
         return self._take("<d", 8)
 
     def raw(self, size: int) -> bytes:
-        if size < 0 or self.pos + size > len(self.data):
+        if size < 0 or self.pos + size > self.end:
             raise ReadError(f"read of {size} bytes at {self.pos} runs past the file")
         out = self.data[self.pos : self.pos + size]
         self.pos += size

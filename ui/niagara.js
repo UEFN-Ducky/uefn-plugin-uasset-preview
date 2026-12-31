@@ -1,5 +1,5 @@
 /* Niagara system preview: what the effect is made of (backend/preview/niagara_preview.py).
- * The particles are not simulated here. UassetNiagara.mount(host, data) fills host. */
+ * ui/niagara_sim.js plays the emitters it can. UassetNiagara.mount(host, data) fills host. */
 (function () {
   "use strict";
 
@@ -58,8 +58,11 @@
       bar.appendChild(pause); bar.appendChild(again); bar.appendChild(info);
       box.appendChild(canvas); box.appendChild(bar);
       host.appendChild(box);
-      sim = window.UassetNiagaraSim.create(canvas, simData.emitters, simData.system);
       var playing = true;
+      sim = window.UassetNiagaraSim.create(canvas, simData.emitters, simData.system, function () {
+        playing = false; pause.textContent = "Play";
+        info.textContent = "Paused: this effect is too heavy to run here.";
+      });
       pause.onclick = function () { playing = !playing; pause.textContent = playing ? "Pause" : "Play"; if (playing) sim.start(); else sim.stop(); };
       again.onclick = function () { sim.restart(); };
       var off = (simData.skipped || []).concat(sim.skipped);

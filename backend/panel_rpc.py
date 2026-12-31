@@ -78,12 +78,6 @@ def find_umg_images(relative_path: str = "", query: str = "", **_kwargs: Any) ->
     return _find(str(relative_path or ""), str(query or ""))
 
 
-def find_widget_blueprint(name: str = "", **_kwargs: Any) -> dict[str, Any]:
-    from .preview.umg_find import find_widget_blueprint as _find
-
-    return _find(str(name or ""))
-
-
 def umg_backup_count(relative_path: str = "", **_kwargs: Any) -> dict[str, Any]:
     from .preview.umg_edit import umg_backup_count as _count
 
@@ -165,7 +159,6 @@ def register_panel_rpcs(api: Any) -> None:
     api.register_panel_rpc("restore_umg_backup", restore_umg_backup)
     api.register_panel_rpc("umg_backup_count", umg_backup_count)
     api.register_panel_rpc("find_umg_images", find_umg_images)
-    api.register_panel_rpc("find_widget_blueprint", find_widget_blueprint)
     api.register_panel_rpc("open_asset_in_uefn", open_asset_in_uefn)
     api.register_panel_rpc("read_hex", read_hex)
     api.register_panel_rpc("model_media_url", model_media_url)

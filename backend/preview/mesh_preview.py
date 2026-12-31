@@ -16,8 +16,9 @@ import struct
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .paths_plugin import PANEL_UI_HTTP_PORT, PLUGIN_ID, cache_root
-from .uasset import ReadError, load_package
+from .host import cache_folder, project_file
+from .paths_plugin import PANEL_UI_HTTP_PORT, PLUGIN_ID
+from .uasset import ReadError, load_header, load_package
 from .uasset.material import surface_look
 from .uasset.mesh_description import MeshDescription, read_mesh_description
 from .uasset.payload import first_payload, texture_png
@@ -27,7 +28,8 @@ from .uasset.umg_spec import project_resolver
 from .umg_preview import content_dir_of
 
 MAX_TEXTURE_PX = 1024
-_DIR = "mesh"
+MAX_CORNERS = 1_500_000  # half a million triangles: more takes this reader too long
+_DIR = "mesh_source"  # "mesh" holds UEFN's own exports (mesh_cache.py)
 
 
 def _url(name: str) -> str:
@@ -42,8 +44,10 @@ def _info(props: dict[str, Any], md: Optional[MeshDescription]) -> dict[str, Any
         "lods": len(props.get("SourceModels") or []) or 1,
         "nanite": bool(isinstance(nanite, dict) and nanite.get("bEnabled")),
         "custom_collision": bool(props.get("bCustomizedCollision")),
-        "lod_for_collision": props.get("LODForCollision"),
     }
+    lod = props.get("LODForCollision")
+    if isinstance(lod, int):
+        info["lod_for_collision"] = lod
     if isinstance(extent, list) and len(extent) == 3:
         info["size_cm"] = [round(2 * float(v), 1) for v in extent]
     if md is not None:
@@ -70,7 +74,7 @@ def _slots(pkg, props: dict[str, Any], resolve: Callable[[str], Optional[Path]])
                 entry["why"] = f"{path} is not a file of this project"
             else:
                 try:
-                    entry.update(surface_look(file, with_relative(resolve, file, load_package(file).package_name)))
+                    entry.update(surface_look(file, with_relative(resolve, file, load_header(file).package_name)))
                     entry["file"] = file
                 except (ReadError, OSError, KeyError, IndexError, TypeError) as exc:
                     entry["why"] = str(exc) or "the material could not be read"
@@ -114,7 +118,10 @@ def build_glb(md: MeshDescription, slots: list[dict[str, Any]], resolve: Callabl
     uvs = md.floats("VertexInstances", "TextureCoordinate")
     groups = md.ints("Triangles", "PolygonGroupIndex")
     n = len(vertex_of)
-    if max(vertex_of, default=0) * 3 + 2 >= len(pos) or max(corners, default=0) >= n:
+    if max(n, len(corners)) > MAX_CORNERS:
+        raise ReadError(f"the mesh has {len(corners) // 3:,} triangles, too many to draw from its file")
+    if (len(corners) % 3 or min(vertex_of, default=0) < 0 or max(vertex_of, default=0) * 3 + 2 >= len(pos)
+            or min(corners, default=0) < 0 or max(corners, default=0) >= n):
         raise ReadError("the mesh's indices point outside it")
 
     # one glTF vertex per Unreal vertex instance (it carries its own normal and UV)
@@ -251,8 +258,7 @@ def build_mesh_preview(file: Path) -> dict[str, Any]:
                     "slots": [_public(s) for s in slots]}
         deps = [file] + [s["file"] for s in slots if s.get("file")]
         key = hashlib.sha256("\0".join(f"{d}:{d.stat().st_mtime_ns}:{d.stat().st_size}" for d in deps).encode()).hexdigest()[:40]
-        folder = cache_root(for_write=True) / _DIR
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = cache_folder(_DIR)
         target = folder / f"{key}.glb"
         meta = folder / f"{key}.json"
         if target.is_file() and meta.is_file():
@@ -285,11 +291,8 @@ def _public(slot: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_mesh_preview(relative_path: str) -> dict[str, Any]:
-    from frontend.ui_web import project_files as pf
-
-    rel = (relative_path or "").strip().replace("\\", "/")
     try:
-        file = Path(pf.resolve_project_file_path(rel))
+        file = project_file(relative_path)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
     if not file.is_file():

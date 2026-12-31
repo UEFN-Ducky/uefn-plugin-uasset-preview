@@ -1,4 +1,4 @@
-/* Loading contracts: an exported example never talks to the Ducky host. */
+/* Loading contracts of the widget page: it talks to the Ducky host, and only from inside it. */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '../ui/umg.html'), 'utf8');
 const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
 const example = { ok: true, spec: { name: 'Example', root: {}, animations: [], assets: {}, warnings: [] } };
 
-function load({ embedded = false, offline = false, protocol = 'file:' } = {}) {
+function load({ embedded = false, protocol = 'file:' } = {}) {
   const elements = new Map(), sent = [], listeners = new Set(), mounted = [];
   const element = id => {
     if (!elements.has(id)) elements.set(id, { value: '1920x1080', hidden: false, textContent: '',
@@ -35,7 +35,6 @@ function load({ embedded = false, offline = false, protocol = 'file:' } = {}) {
       for (const fn of [...listeners]) fn({ source: parent, data: { ...message, ok: true, result } });
     });
   };
-  if (offline) window.__offlineDemo = example;
   vm.runInNewContext(source, { window, parent, location: { protocol, search: '' },
     crypto: { randomUUID: () => String(sent.length) }, URLSearchParams, document: { getElementById: element, createElement: () => ({}), createTextNode: () => ({}),
       querySelectorAll: sel => (sel.includes('side-tabs') ? tabs : []), querySelector: () => ({ classList: { toggle() {} } }), addEventListener() {} } });
@@ -46,16 +45,8 @@ test('opening the plugin page directly explains how to open a preview without co
   const r = load();
   await new Promise(setImmediate);
   assert.equal(r.sent.length, 0);
-  assert.match(r.elements.get('err').textContent, /autonome/i);
+  assert.match(r.elements.get('err').textContent, /opens inside UEFN Ducky/);
   assert.doesNotMatch(r.elements.get('err').textContent, /bridge error/i);
-});
-
-test('the self-contained example mounts without any host call', async () => {
-  const r = load({ offline: true });
-  await new Promise(setImmediate);
-  assert.equal(r.sent.length, 0);
-  assert.deepEqual(r.mounted, ['Example']);
-  assert.equal(r.elements.get('err').textContent, '');
 });
 
 test('embedded Ducky still loads and ignores request-shaped messages', async () => {

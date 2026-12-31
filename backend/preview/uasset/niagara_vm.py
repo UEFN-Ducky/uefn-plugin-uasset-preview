@@ -7,8 +7,8 @@ that make up the constant buffer. Their entries (NiagaraVariable) are 98 bytes: 
 name, a type description whose struct import sits at +33, then (with a value) an int32
 size and the bytes.
 
-The constant buffer the bytecode addresses (operands are byte offsets) was worked out
-on NS_Cadeaux_Magic and holds for its scripts:
+The constant buffer the bytecode addresses (operands are byte offsets), worked out on
+real effects:
 
     [engine block: 160 floats] [script Parameters, packed in order] [InternalParameters]
 
@@ -23,8 +23,8 @@ UniqueID from 153, writes Lifetime and Color from 160..164.
 
 System scripts address a smaller buffer, [FNiagaraGlobalParameters: 8 floats]
 [Parameters] [InternalParameters], where the emitters' loop settings are baked into the
-internal constants (checked on NS_Aura_Two_Colors: the offsets used land on the loop
-durations 5, 2, 0.25 and delay 0.7). They read the engine and User parameters through a
+internal constants (checked: the offsets used land on an effect's loop durations and
+delay). They read the engine and User parameters through a
 second data set (``DataSetToParameters``) with the same inputdata ops, and write each
 emitter's ``<Emitter>.<Module>.SpawnOutputInfo`` (FNiagaraSpawnInfo: int Count, float
 InterpStartDt, float IntervalDt, int SpawnGroup) into the system instance's attributes.
@@ -37,11 +37,15 @@ import struct
 from typing import Any, Optional
 
 from .package import Package
-from .props import Raw, Ref, export_properties
+from .props import Raw, Ref, export_properties, octets
 from .reader import ReadError
 
 ENGINE_FLOATS = 160
 SYSTEM_ENGINE_FLOATS = 8
+# The panel makes arrays of these sizes for every particle: a file asking for more is refused
+MAX_TEMPS = 4096
+MAX_CODE = 256 * 1024
+MAX_COMPONENTS = 1024
 # (float components, int components) of struct types that mix both
 _MIXED = {"NiagaraSpawnInfo": (2, 2)}
 # components per value, and whether the value is integer (bit pattern kept as is)
@@ -104,7 +108,7 @@ def store_raw(pkg: Package, store: Any, prefix: str = "Constants.") -> dict[str,
     """{name: value bytes} of a parameter store (rapid-iteration, or the exposed User ones)."""
     if not isinstance(store, dict) or not isinstance(store.get("SortedParameterOffsets"), Raw):
         return {}
-    table, block = store["SortedParameterOffsets"].data, bytes(store.get("ParameterData") or [])
+    table, block = store["SortedParameterOffsets"].data, octets(store.get("ParameterData"))
     starts = [(pos, pkg.names[i]) for pos in range(4, len(table) - 7)
               for i, n in [struct.unpack_from("<ii", table, pos)]
               if n == 0 and 0 <= i < len(pkg.names) and pkg.names[i].startswith(prefix)]
@@ -127,9 +131,12 @@ def compiled_script(pkg: Package, script_ref: Any, engine_floats: int = ENGINE_F
     vm = props.get("CachedScriptVM")
     if not isinstance(vm, dict):
         return None
-    code = bytes((vm.get("ByteCode") or {}).get("Data") or [])
+    code = octets((vm.get("ByteCode") or {}).get("Data"))
     if not code:
         return None
+    temps = int(vm.get("NumTempRegisters") or 0)
+    if len(code) > MAX_CODE or not 0 <= temps <= MAX_TEMPS:
+        raise ReadError("the compiled script is too large to run here")
     usage = str(props.get("Usage") or "")
     interpolated = usage.endswith("Interpolated")
     rapid = rapid_raw(pkg, props)
@@ -149,7 +156,7 @@ def compiled_script(pkg: Package, script_ref: Any, engine_floats: int = ENGINE_F
     return {
         "usage": usage.rsplit("::", 1)[-1],
         "code": base64.b64encode(code).decode(),
-        "temps": int(vm.get("NumTempRegisters") or 0),
+        "temps": temps,
         "constants": base64.b64encode(bytes(buffer)).decode(),
         "half": half,
         "interpolated": interpolated,
@@ -175,6 +182,8 @@ def _layout(variables: list[tuple[str, str, bytes]]) -> list[dict[str, Any]]:
         out.append(entry)
         floats += nf
         ints += ni
+    if floats + ints > MAX_COMPONENTS:
+        raise ReadError("the particles have too many attributes to run here")
     return out
 
 

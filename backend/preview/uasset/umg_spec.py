@@ -12,9 +12,13 @@ from typing import Any, Callable, Optional
 from .package import Export, Package, load_package
 from .props import Raw, Ref, export_properties
 from .reader import ReadError
+from .resolve import asset_under
 from .umg_bindings import view_bindings
 
 MAX_NESTING = 6
+# A damaged file can make the tree loop or double itself at every level
+MAX_WIDGETS = 5000
+MAX_TREE_DEPTH = 100
 DEFAULT_DESIGN_SIZE = [1920, 1080]
 
 _NATIVE_KINDS = {
@@ -89,6 +93,7 @@ class _Builder:
         self.warnings: list[str] = []
         self._packages: dict[str, Optional[Package]] = {}
         self._next_id = 0
+        self._level = 0
 
     def warn(self, message: str) -> None:
         if message not in self.warnings and len(self.warnings) < 40:
@@ -200,6 +205,16 @@ class _Builder:
 
     def widget(self, pkg: Package, exp: Export, depth: int,
                overrides: Optional[dict[str, dict[str, Any]]] = None) -> dict[str, Any]:
+        if self._next_id >= MAX_WIDGETS or self._level >= MAX_TREE_DEPTH:
+            raise ReadError("the widget tree is too large or too deep to preview")
+        self._level += 1
+        try:
+            return self._widget(pkg, exp, depth, overrides)
+        finally:
+            self._level -= 1
+
+    def _widget(self, pkg: Package, exp: Export, depth: int,
+                overrides: Optional[dict[str, dict[str, Any]]]) -> dict[str, Any]:
         props = export_properties(pkg, exp)
         if overrides and exp.object_name in overrides:
             props.update(overrides[exp.object_name])
@@ -552,7 +567,7 @@ def _animations(builder: _Builder, pkg: Package, blueprint: Export) -> list[dict
                         rng = sec.get("SectionRange") or {}
                         tracks.append({**target, "kind": "visibility", "prop": path,
                                        "steps": [[t / rate, int(v)] for t, v in zip(times, values)],
-                                       "default": int(curve["DefaultValue"]) if curve.get("bHasDefaultValue") else None,
+                                       "default": int(curve.get("DefaultValue") or 0) if curve.get("bHasDefaultValue") else None,
                                        "start": (rng.get("lower") or 0) / rate,
                                        "end": (rng["upper"] / rate) if rng.get("upper") is not None else None})
                         continue
@@ -662,7 +677,10 @@ def project_resolver(content_dir: Path | str) -> Callable[[str], Optional[Path]]
         parts = package.split("/")
         if len(parts) < 2 or parts[0] in ("Script", "Game", "Engine"):
             return None
-        candidate = content.joinpath(*parts[1:]).with_suffix(".uasset")
+        try:
+            candidate = asset_under(content, parts[1:])
+        except ReadError:
+            return None
         return candidate if candidate.is_file() else None
 
     return resolve

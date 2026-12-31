@@ -92,7 +92,10 @@
     var ctx = canvas.getContext("2d");
     var listeners = [];
     var images = {}; // asset key -> HTMLImageElement | "missing"
-    var tintCache = {};
+    // A coloured copy of a picture per colour. An animated colour makes a new one every frame, each as
+    // large as the picture: they are all dropped once they hold this many pixels (256 MB).
+    var TINT_MAX_PIXELS = 64 * 1024 * 1024, tintCache = {}, tintPixels = 0;
+    function clearTints() { tintCache = {}; tintPixels = 0; }
     var nodesByName = {};
     var allNodes = [];
     var painted = []; // {node, matrix} in paint order, for hit testing
@@ -216,7 +219,7 @@
         // previews translucency over black): draw nothing rather than a black box.
         if (a.quality === "thumbnail" && a.kind === "material" && isBlack(img)) images[key] = "clear";
         else images[key] = a.quality === "thumbnail" ? removeChecker(img) : img;
-        tintCache = {}; invalidate();
+        clearTints(); invalidate();
       };
       img.onerror = function () { images[key] = "missing"; invalidate(); };
       img.src = a.url;
@@ -228,8 +231,10 @@
       if (isWhite(color)) return img;
       var id = key + "|" + css(color, 1);
       if (!tintCache[id]) {
+        if (tintPixels > TINT_MAX_PIXELS) clearTints();
         var c = document.createElement("canvas");
         c.width = img.naturalWidth; c.height = img.naturalHeight;
+        tintPixels += c.width * c.height;
         var x = c.getContext("2d");
         x.drawImage(img, 0, 0);
         x.globalCompositeOperation = "multiply";
@@ -744,7 +749,7 @@
       else if (field.indexOf("offsets.") === 0) n.slot.offsets[side] = value;
       else if (field.indexOf("padding.") === 0) { if (!n.slot.pad) n.slot.pad = [0, 0, 0, 0]; n.slot.pad[side] = value; }
       else return false;
-      tintCache = {}; invalidate();
+      clearTints(); invalidate();
       return true;
     }
     function canvasPoint(ev) { // pointer position in canvas pixels

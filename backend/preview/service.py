@@ -57,6 +57,19 @@ def _content_root() -> str:
         return "/Game/"
 
 
+def _open_island_dir() -> str:
+    """Folder on disk of the island UEFN has open; '' when nothing says so."""
+    try:
+        try:
+            from backend.plugin_api import listener_get_health
+        except ImportError:  # app older than backend.plugin_api
+            from backend.bridge import listener_get_health
+
+        return str((listener_get_health(PANEL_LISTENER_PORT, timeout=2.0) or {}).get("island_dir") or "").strip()
+    except Exception:
+        return ""
+
+
 def _fetch_asset_class(asset_path: str) -> str:
     """One lightweight registry lookup — no export, no load of heavy assets."""
     try:
@@ -87,33 +100,51 @@ def _identity_from_file(relative_path: str) -> tuple[str, str]:
     """
     if not relative_path.lower().endswith(".uasset"):
         return "", ""
-    from .uasset import ReadError, load_package
+    from .uasset import header_class, load_header
 
     try:
-        pkg = load_package(pf.resolve_project_file_path(relative_path))
-    except (ReadError, OSError, ValueError):
+        pkg = load_header(pf.resolve_project_file_path(relative_path))
+    except Exception:  # noqa: BLE001 - unreadable, or not a project file: the identity stays unknown
         return "", ""
-    except Exception:  # noqa: BLE001 - an unresolvable path just leaves the identity unknown
-        return "", ""
-    stem = pkg.package_name.rsplit("/", 1)[-1]
-    cls = next((pkg.class_name(e) for e in pkg.exports if e.outer_index == 0 and e.object_name == stem), "")
-    return cls, pkg.package_name
+    return header_class(pkg), pkg.package_name
 
 
-def _class_from_file(relative_path: str) -> str:
-    """Asset class read from the .uasset itself — works with UEFN closed."""
-    return _identity_from_file(relative_path)[0]
+def _names_its_place(relative_path: str, package_name: str) -> bool:
+    """Whether the name saved in a file is where the file is now (not so for one copied from elsewhere)."""
+    here = disk_path_to_asset_path(relative_path, "/x").removeprefix("/x/")
+    return package_name.strip("/").partition("/")[2].lower() == here.lower()
 
 
-def asset_path_of(relative_path: str) -> str:
-    """UEFN path of a project file: the package name saved in it, else Content root + path."""
-    return _identity_from_file(relative_path)[1] or disk_path_to_asset_path(relative_path, _content_root())
+def _is_open_island(relative_path: str) -> bool:
+    """Whether the file belongs to the island UEFN has open (yes when nothing says which one that is)."""
+    island = _open_island_dir()
+    if not island:
+        return True
+    try:
+        return Path(pf.resolve_project_file_path(relative_path)).resolve().is_relative_to(Path(island).resolve())
+    except Exception:  # noqa: BLE001 - an unresolvable path belongs to no island
+        return False
+
+
+def asset_path_of(relative_path: str, name_in_file: str | None = None) -> str:
+    """UEFN path of a project file.
+
+    UEFN names a package after its file, whatever name a file copied from another project still
+    carries inside. The name in the file only stands in while UEFN is closed or has another
+    island open (that island's root would be wrong).
+    """
+    root = _content_root()
+    if root != "/Game/" and _is_open_island(relative_path):
+        return disk_path_to_asset_path(relative_path, root)
+    if name_in_file is None:
+        name_in_file = _identity_from_file(relative_path)[1]
+    return name_in_file or disk_path_to_asset_path(relative_path, root)
 
 
 def _annotate_preview(result: dict[str, Any], relative_path: str) -> dict[str, Any]:
     file_class, file_path = _identity_from_file(relative_path)
-    if file_path:
-        result["asset_path"] = file_path
+    if file_path and _names_its_place(relative_path, file_path):
+        result["asset_path"] = file_path  # a cached one may date from another island's turn in UEFN
     reported = str(result.get("asset_class") or "")
     asset_class = file_class or ("" if reported == "None" else reported)
     kind = guess_preview_kind(relative_path, asset_class)
@@ -141,17 +172,15 @@ def _local_result(
     verse_stem = stem_from_relative_path(relative_path) or ""
     verse_source = find_verse_source(project_root, relative_path=relative_path, verse_class_stem=verse_stem)
     mode = "verse" if verse_source or verse_stem else "asset"
-    content_root = _content_root() if online else "/Game/"
-    asset_path = _identity_from_file(relative_path)[1] or disk_path_to_asset_path(relative_path, content_root)
+    file_class, file_path = _identity_from_file(relative_path)
+    asset_path = asset_path_of(relative_path, file_path) if online else file_path or disk_path_to_asset_path(relative_path)
     badge_label = verse_stem or Path(relative_path).stem[:8] or "asset"
     stat = pf.stat_project_file(relative_path)
     mtime_ns = int(stat.get("mtime_ns") or 0)
     size = int(stat.get("size") or 0)
-    resolved_class = asset_class or ("Verse" if verse_stem else "")
+    resolved_class = asset_class or ("Verse" if verse_stem else "") or file_class
     if online and not resolved_class:
         resolved_class = _fetch_asset_class(asset_path)
-    if not resolved_class:
-        resolved_class = _class_from_file(relative_path)
     preview_id = put_cached(
         relative_path,
         mtime_ns,

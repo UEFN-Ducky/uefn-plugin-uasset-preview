@@ -389,7 +389,7 @@
   }
   function renderMeshInfo(res) {
     var box = document.getElementById("mesh-info"), info = res.info || {}, rows = [];
-    function row(k, v) { if (v !== undefined && v !== null && v !== "") rows.push("<dt>" + escapeHtml(k) + "</dt><dd>" + v + "</dd>"); }
+    function row(k, v) { if (v !== undefined && v !== null && v !== "") rows.push("<dt>" + escapeHtml(k) + "</dt><dd>" + escapeHtml(String(v)) + "</dd>"); }
     if (info.size_cm) row("Size", info.size_cm.map(function (v) { return v.toLocaleString(); }).join(" \u00d7 ") + " cm");
     if (info.triangles != null) row("Triangles", info.triangles.toLocaleString() + " (source, LOD 0)");
     if (info.vertices != null) row("Vertices", info.vertices.toLocaleString());
@@ -491,7 +491,8 @@
       var whyMesh = "";
       try { whyMesh = await startMesh(); } catch (e) { whyMesh = e.message || String(e); }
       liveShown = !whyMesh;
-      noteMaterial(whyMesh ? "3D preview without UEFN unavailable: " + whyMesh + "." : "");
+      // with UEFN open its own export follows by itself (below)
+      noteMaterial(whyMesh && !result.listener_online ? "The 3D view of this mesh needs UEFN: open the island there, then open this file again." : "");
     }
     if (liveShown) {
       // drawn live / sound player / mesh

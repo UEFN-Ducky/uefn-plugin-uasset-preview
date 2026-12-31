@@ -13,12 +13,13 @@ import struct
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .host import cache_folder, project_file
 from .uasset import ReadError, load_package
 from .uasset.package import Package
 from .uasset.props import Ref, export_properties
 from .uasset.resolve import with_relative
 from .uasset.umg_spec import project_resolver
-from .umg_preview import _listener, _media_dir, _media_key, _media_url, content_dir_of
+from .umg_preview import _MEDIA_DIR, _listener, _media_dir, _media_key, _media_url, content_dir_of
 
 MAX_CUE_NODES = 200
 # Node properties the panel uses; the rest (editor positions, GUIDs) stays out.
@@ -125,6 +126,7 @@ def build_sound_preview(file: Path, *, online: bool = False) -> dict[str, Any]:
     content = content_dir_of(file)
     if content is None:
         return {"ok": False, "error": "The sound is not inside a project Content folder."}
+    cache_folder(_MEDIA_DIR)
     try:
         pkg = load_package(file)
         resolve = with_relative(project_resolver(content), file, pkg.package_name)
@@ -147,13 +149,10 @@ def build_sound_preview(file: Path, *, online: bool = False) -> dict[str, Any]:
 
 
 def load_sound_preview(relative_path: str) -> dict[str, Any]:
-    from frontend.ui_web import project_files as pf
-
     from .service import _listener_online
 
-    rel = (relative_path or "").strip().replace("\\", "/")
     try:
-        file = Path(pf.resolve_project_file_path(rel))
+        file = project_file(relative_path)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
     if not file.is_file():

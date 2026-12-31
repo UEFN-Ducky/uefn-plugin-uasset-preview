@@ -27,10 +27,6 @@ def _oodle() -> Optional[Callable[[bytes, int], bytes]]:
     return ooz.decompress
 
 
-def oodle_available() -> bool:
-    return _oodle() is not None
-
-
 def _decompress(data: bytes, pos: int) -> Optional[bytes]:
     if pos < 0 or pos + 64 > len(data):
         return None
@@ -88,11 +84,9 @@ def first_payload(pkg: Package) -> Optional[bytes]:
 def sound_wav(pkg: Package) -> Optional[bytes]:
     """Always None: a SoundWave's payload is not decoded here; callers export it from UEFN.
 
-    Checked on 2026-11-14 against UEFN's own WAV export of the same SoundWaves
-    (PLSTRENDING): the RIFF header and long silences come out right, but the samples do
-    not (JS_Sound 9 % of bytes identical, suonoruota 46 %): pyooz gets these Oodle streams
-    wrong, sometimes as a full-scale hiss, sometimes as something that looks like sound.
-    Texture sources decode correctly and are kept.
+    Compared with UEFN's own WAV export, the RIFF header and long silences come out right but
+    the samples do not (9 % and 46 % of the bytes): the decoder gets these streams wrong,
+    sometimes as a full-scale hiss. Texture sources decode correctly.
     """
     del pkg
     return None

@@ -1,8 +1,9 @@
 /* Experimental Niagara playback: runs an emitter's compiled particle scripts (the classic
  * VectorVM bytecode saved in the .uasset, see backend/preview/uasset/niagara_vm.py) and
- * draws the particles as glowing points. CPU emitters only; an emitter using an op or an
- * external function this file does not know is skipped and says why.
- * UassetNiagaraSim.create(canvas, emitters) -> { start(), stop(), restart(), state() } */
+ * draws the particles: sprites with their texture, others as glowing points. CPU emitters
+ * only; an emitter using an op or an external function this file does not know is skipped and
+ * says why. UassetNiagaraSim.create(canvas, emitters, system, onSlow) -> { start(), stop(),
+ * restart(), state() }; it stops itself and calls onSlow() when it can't keep up. */
 (function () {
   "use strict";
 
@@ -406,7 +407,7 @@
 
   function tone(v) { return Math.round(255 * (1 - Math.exp(-Math.max(0, v) * 1.5))); }
 
-  function create(canvas, defs, systemDef) {
+  function create(canvas, defs, systemDef, onSlow) {
     var emitters = [], skipped = [], system = null, systemWhy = "";
     defs.forEach(function (d) {
       try { emitters.push(new Emitter(d)); }
@@ -416,7 +417,7 @@
       try { system = new System(systemDef, emitters); }
       catch (err) { systemWhy = err.message || String(err); }
     }
-    var engine = engineBlock(), raf = 0, last = 0, time = 0, frames = 0, yaw = 0.6;
+    var engine = engineBlock(), raf = 0, last = 0, time = 0, frames = 0, yaw = 0.6, slow = 0;
     var view = { cx: 0, cy: 0, cz: 0, radius: 100 };
 
     function frame(now) {
@@ -424,9 +425,13 @@
       var dt = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
       if (last && now - last < 1000 / 60 - 2) return; // 60 images a second, whatever the screen
       last = now;
+      var begun = performance.now();
       advance(dt);
       draw(dt);
+      slow = performance.now() - begun > 100 ? slow + 1 : 0;
+      if (slow >= 10) { stop(); if (onSlow) onSlow(); } // the whole panel would hang on it
     }
+    function stop() { cancelAnimationFrame(raf); raf = 0; slow = 0; }
 
     function advance(dt) {
       time += dt; frames++;
@@ -527,7 +532,7 @@
 
     return {
       start: function () { if (!raf) { last = 0; raf = requestAnimationFrame(frame); } },
-      stop: function () { cancelAnimationFrame(raf); raf = 0; },
+      stop: stop,
       restart: function () {
         emitters.forEach(function (em) { em.data.count = 0; em.spare.count = 0; em.age = 0; em.acc = 0; em.burstDone = false; em.total = 0; em.failed = null; });
         if (system) system.data = null;

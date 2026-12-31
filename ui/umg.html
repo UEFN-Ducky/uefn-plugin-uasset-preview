@@ -72,7 +72,7 @@
     .dock-btn.on { background: var(--accent-soft); color: var(--accent); }
     .dock-btn.zoom-step { padding: 0 7px; }
     .dock-btn.zoom-val { min-width: 54px; justify-content: center; padding: 0 6px; font-variant-numeric: tabular-nums; color: var(--text); }
-    .status { position: absolute; left: 12px; bottom: 14px; max-width: calc(50% - 150px); display: flex; align-items: center; gap: 7px;
+    .status { position: absolute; left: 12px; bottom: 14px; max-width: calc(50% - 240px); /* the dock is up to 450 px wide */ display: flex; align-items: center; gap: 7px;
       padding: 6px 10px; border-radius: 9px; background: rgba(23,23,28,.85); border: 1px solid var(--border); color: var(--muted);
       font-size: 12px; z-index: 3; }
     .status #hover { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -211,7 +211,7 @@
     .bcard .try:hover { background: rgba(155,233,168,.2); }
     .bnone { color: var(--muted); padding: 24px 6px; text-align: center; }
 
-    /* Shown small (the chat's hover card): only the widget itself. */
+    /* Very little room: only the widget itself. */
     @media (max-width: 560px) and (max-height: 420px) {
       .topbar, .panel, .dock, .status, .banner { display: none !important; }
     }
@@ -460,8 +460,7 @@
     if (m.images_missing) parts.push(m.images_missing + " image(s) missing");
     if (m.sounds_missing) parts.push(m.sounds_missing + " sound(s) not available");
     var text = parts.join(" · ");
-    if (text) text += ". Supported textures use their original resolution; material effects may still use thumbnails.";
-    if (!res.oodle_available && !res.listener_online && (m.images_thumbnail || m.sounds_missing)) text += " Offline media decoding is unavailable in this Python environment.";
+    if (text) text += res.listener_online ? "." : ". Open this island in UEFN, then reload, to get the originals.";
     var report = engine && engine.materialReport ? engine.materialReport() : { failed: [] };
     report.failed.forEach(function (f) { text += (text ? " " : "") + "Material " + f.name + " is shown from its thumbnail (" + f.error + ")."; });
     (res.spec.warnings || []).forEach(function (w) { text += (text ? " " : "") + w; });
@@ -508,7 +507,6 @@
     renderPages();
     mediaBanner(res);
     window.__umg = engine;
-    if (/(^|[#&])stats\b/.test(location.hash)) engine.toggleStats(); // dev: open with the performance overlay
     engine.setEditMode(editing());
     engine.setDesignTime(editing()); // editing shows everything, as UEFN's designer does
     renderInspector(null); refreshSaveBar(); renderTree(); undoStack = []; redoStack = []; originals = {};
@@ -523,19 +521,14 @@
 
   async function load() {
     showErr("");
-    var res;
-    if (window.__offlineDemo) res = window.__offlineDemo;
-    else if (query.get("spec")) res = await (await fetch(query.get("spec"))).json(); // dev harness
-    else {
-      if (location.protocol === "file:" || parent === window) {
-        $("title").textContent = "Preview UMG";
-        $("btn-details").hidden = true;
-        throw new Error("Cette page s’ouvre depuis Ducky. Pour essayer la preview dans un navigateur, ouvre le fichier HTML autonome exporté (par exemple preview-boutique-hd.html).");
-      }
-      if (!filePath) { var info = await call("plugin.info", {}); filePath = (info && info.filePath) || ""; }
-      if (!filePath) throw new Error("No file path from host");
-      res = await rpc("load_umg_preview", { relative_path: filePath });
+    if (location.protocol === "file:" || parent === window) {
+      $("title").textContent = "Widget Preview";
+      $("btn-details").hidden = true;
+      throw new Error("This page opens inside UEFN Ducky: click a Widget Blueprint in the file list there.");
     }
+    if (!filePath) { var info = await call("plugin.info", {}); filePath = (info && info.filePath) || ""; }
+    if (!filePath) throw new Error("No file path from host");
+    var res = await rpc("load_umg_preview", { relative_path: filePath });
     if (!res || res.ok === false) throw new Error((res && res.error) || "Could not read the widget");
     mount(res);
   }
@@ -673,8 +666,7 @@
     $("savebar").hidden = !editing;
     $("pending").textContent = n ? n + " unsaved change" + (n > 1 ? "s" : "") : "No changes";
     $("pending").classList.toggle("dirty", !!n);
-    $("btn-save").disabled = !n || !!window.__offlineDemo; $("btn-discard").disabled = !n;
-    if (window.__offlineDemo && n) $("pending").textContent += " (this example page cannot save)";
+    $("btn-save").disabled = $("btn-discard").disabled = !n;
   }
   function el(tag, attrs, parent) {
     var e = document.createElement(tag);
@@ -737,7 +729,7 @@
       var timer = 0;
       search.oninput = function () {
         clearTimeout(timer);
-        if (window.__offlineDemo || search.value.trim().length < 2) { results.hidden = true; return; }
+        if (search.value.trim().length < 2) { results.hidden = true; return; }
         timer = setTimeout(function () {
           rpc("find_umg_images", { relative_path: filePath, query: search.value.trim() }).then(function (res) {
             results.innerHTML = ""; results.hidden = false;
@@ -772,7 +764,7 @@
     el("div", { className: "note", text: "Material parameters are not editable here yet." }, host);
   }
   function refreshUndo() {
-    if (window.__offlineDemo || !filePath) return;
+    if (!filePath) return;
     rpc("umg_backup_count", { relative_path: filePath }).then(function (r) { $("btn-undo-save").hidden = !(r && r.count); }).catch(function () {});
   }
   function setEditing(on) {

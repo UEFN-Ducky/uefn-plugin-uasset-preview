@@ -1,11 +1,11 @@
 """Niagara system preview without UEFN: what the effect is made of, read from the .uasset.
 
-The particles are not simulated (that needs Niagara itself). What is shown: the saved
-thumbnail when UEFN stored one, every emitter (enabled, CPU or GPU, local space), its
+What is shown: the saved thumbnail when UEFN stored one, every emitter (enabled, CPU or GPU, local space), its
 renderers (sprite, mesh, ribbon...) with their material's look (the texture or colour
 feeding Emissive or Base Color) and mesh, and the module inputs set in the emitter's
 scripts (spawn rate, burst count, lifetime, loop duration...), decoded from the scripts'
-rapid-iteration parameter stores.
+rapid-iteration parameter stores. CPU emitters also bring their compiled scripts along, which
+ui/niagara_sim.js runs (``uasset/niagara_vm.py``).
 """
 
 from __future__ import annotations
@@ -16,14 +16,15 @@ import struct
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .host import cache_folder, project_file
 from .paths_plugin import PANEL_UI_HTTP_PORT, PLUGIN_ID, cache_root
 from .thumbnail import embedded_thumbnail_png
-from .uasset import ReadError, load_package
+from .uasset import ReadError, load_header, load_package
 from .uasset.material import surface_look
 from .uasset.niagara_vm import compiled_script, particle_layout, store_raw, system_program
 from .uasset.package import Package
 from .uasset.payload import texture_png
-from .uasset.props import Raw, Ref, export_properties
+from .uasset.props import Raw, Ref, export_properties, octets
 from .uasset.resolve import with_relative
 from .uasset.umg_spec import project_resolver
 from .umg_preview import content_dir_of
@@ -87,7 +88,7 @@ def rapid_parameters(pkg: Package) -> dict[str, dict[str, Any]]:
         if not isinstance(store, dict) or not isinstance(store.get("SortedParameterOffsets"), Raw):
             continue
         table = store["SortedParameterOffsets"].data
-        block = bytes(store.get("ParameterData") or [])
+        block = octets(store.get("ParameterData"))
         starts = []
         for pos in range(4, len(table) - 7, 1):
             index, number = struct.unpack_from("<ii", table, pos)
@@ -147,7 +148,7 @@ def _look(path: str, resolve: Callable[[str], Optional[Path]]) -> dict[str, Any]
         out["why"] = "not a file of this project" if not path.startswith(("/Niagara/", "/Engine/")) else "an engine material"
         return out
     try:
-        look = surface_look(file, with_relative(resolve, file, load_package(file).package_name), ("EmissiveColor", "BaseColor"))
+        look = surface_look(file, with_relative(resolve, file, load_header(file).package_name), ("EmissiveColor", "BaseColor"))
     except (ReadError, OSError, KeyError, IndexError, TypeError) as exc:
         out["why"] = str(exc) or "could not be read"
         return out
@@ -284,6 +285,7 @@ def build_niagara_preview(file: Path) -> dict[str, Any]:
     content = content_dir_of(file)
     if content is None:
         return {"ok": False, "error": "The effect is not inside a project Content folder."}
+    cache_folder(_DIR)
     try:
         pkg = load_package(file)
         resolve = with_relative(project_resolver(content), file, pkg.package_name)
@@ -332,16 +334,13 @@ def build_niagara_preview(file: Path) -> dict[str, Any]:
                 target.write_bytes(thumb)
             out["thumbnail"] = _url(name)
         return out
-    except (ReadError, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+    except (OSError, KeyError, IndexError, TypeError, ValueError, struct.error) as exc:  # a ReadError is a ValueError
         return {"ok": False, "error": str(exc) or "the effect could not be read"}
 
 
 def load_niagara_preview(relative_path: str) -> dict[str, Any]:
-    from frontend.ui_web import project_files as pf
-
-    rel = (relative_path or "").strip().replace("\\", "/")
     try:
-        file = Path(pf.resolve_project_file_path(rel))
+        file = project_file(relative_path)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
     if not file.is_file():

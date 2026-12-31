@@ -6,6 +6,7 @@ versions 1000+); cooked or older packages raise ``ReadError``.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -145,14 +146,38 @@ class Package:
 def main_asset_class(source: Path | str) -> str:
     """Class of the asset a .uasset holds (``WidgetBlueprint``, ``Texture2D``…); '' if unreadable."""
     try:
-        pkg = load_package(source)
+        return header_class(load_header(source))
     except (ReadError, OSError):
         return ""
+
+
+def header_class(pkg: Package) -> str:
+    """Class of the asset ``pkg`` holds; '' when no top-level object carries the package's name."""
     stem = pkg.package_name.rsplit("/", 1)[-1]
     for exp in pkg.exports:
         if exp.outer_index == 0 and exp.object_name == stem:
             return pkg.class_name(exp)
     return ""
+
+
+def load_header(source: Path | str) -> Package:
+    """The package's tables (names, imports, exports), without reading the whole file: an asset
+    can be hundreds of MB, while its name and class sit in the first KB. No property can be read
+    from the result (``data`` is only the start of the file)."""
+    with open(source, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        data = b""
+        for wanted in (256 * 1024, 4 * 1024 * 1024):
+            data += f.read(wanted - len(data))
+            if len(data) >= size:
+                break
+            try:
+                return load_package(data, file_size=size)
+            except ReadError:
+                if not data.startswith(PACKAGE_TAG.to_bytes(4, "little")):
+                    raise
+        data += f.read()
+    return load_package(data)
 
 
 def _custom_versions(r: Reader) -> None:
@@ -167,9 +192,10 @@ def _engine_version(r: Reader) -> None:
     r.fstring()
 
 
-def load_package(source: Path | str | bytes) -> Package:
+def load_package(source: Path | str | bytes, *, file_size: int = 0) -> Package:
     data = source if isinstance(source, (bytes, bytearray)) else Path(source).read_bytes()
     data = bytes(data)
+    size = max(len(data), file_size)  # ``load_header`` hands over the start of a larger file
     r = Reader(data)
     if len(data) < 64 or r.u32() != PACKAGE_TAG:
         raise ReadError("not an Unreal package (bad tag)")
@@ -257,7 +283,7 @@ def load_package(source: Path | str | bytes) -> Package:
         (export_count, export_offset, "export"),
         (import_count, import_offset, "import"),
     ):
-        if not (0 <= count < 5_000_000 and 0 <= offset <= len(data)):
+        if not (0 <= count < 5_000_000 and 0 <= offset <= size):
             raise ReadError(f"implausible {what} table ({count} entries at {offset})")
 
     r.pos = name_offset
@@ -307,7 +333,7 @@ def load_package(source: Path | str | bytes) -> Package:
         if ue5 >= UE5_SCRIPT_SERIALIZATION_OFFSET:
             script_pos = r.pos
             script_start, script_end = r.i64(), r.i64()
-        if not (0 <= serial_offset <= len(data) and 0 <= serial_size <= len(data)):
+        if not (0 <= serial_offset <= size and 0 <= serial_size <= size):
             raise ReadError(f"export {i} ({object_name}) points outside the file")
         pkg.exports.append(
             Export(

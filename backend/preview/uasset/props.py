@@ -23,6 +23,9 @@ _TAG_HAS_EXTENSIONS = 0x04
 _TAG_BINARY_OR_NATIVE = 0x08
 _TAG_BOOL_TRUE = 0x10
 _EXT_OVERRIDABLE = 0x02
+# What a damaged or made-up file may ask for before it is refused
+_MAX_DEPTH = 48  # structs inside structs
+_MAX_STATIC_ARRAY = 1024  # entries of a C-style array property
 
 
 @dataclass(frozen=True)
@@ -246,7 +249,7 @@ def _read_value(pkg: Package, r: Reader, tn: TypeName, *, in_container: bool, bo
         if name == "SetProperty" and r.i32() != 0:
             raise ReadError("set with removed entries is not supported")
         count = r.i32()
-        if not 0 <= count <= 1_000_000 or not tn.inner:
+        if not 0 <= count <= r.end - r.pos or not tn.inner:  # every entry takes at least a byte
             raise ReadError(f"implausible array count {count}")
         inner = tn.inner[0]
         return [_read_value(pkg, r, inner, in_container=True) for _ in range(count)]
@@ -254,7 +257,7 @@ def _read_value(pkg: Package, r: Reader, tn: TypeName, *, in_container: bool, bo
         if r.i32() != 0:
             raise ReadError("map with removed entries is not supported")
         count = r.i32()
-        if not 0 <= count <= 1_000_000 or len(tn.inner) < 2:
+        if not 0 <= count <= r.end - r.pos or len(tn.inner) < 2:
             raise ReadError(f"implausible map count {count}")
         out = []
         for _ in range(count):
@@ -275,8 +278,10 @@ def read_tagged(pkg: Package, r: Reader, end: Optional[int] = None) -> dict[str,
         raise ReadError(
             f"package saved by an older UEFN (object version {pkg.ue5_version}); re-save it in UEFN to preview"
         )
+    if r.depth >= _MAX_DEPTH:
+        raise ReadError("properties are nested too deeply")
     out: dict[str, Any] = {}
-    limit = len(r.data) if end is None else end
+    limit = r.end if end is None else end
     while r.pos < limit:
         name = pkg.read_name(r)
         if name == "None":
@@ -285,6 +290,8 @@ def read_tagged(pkg: Package, r: Reader, end: Optional[int] = None) -> dict[str,
         size = r.i32()
         flags = r.u8()
         array_index = r.i32() if flags & _TAG_HAS_ARRAY_INDEX else 0
+        if not 0 <= array_index < _MAX_STATIC_ARRAY:
+            raise ReadError(f"property {name} has implausible array index {array_index}")
         if flags & _TAG_HAS_PROPERTY_GUID:
             r.guid()
         if flags & _TAG_HAS_EXTENSIONS:
@@ -293,8 +300,10 @@ def read_tagged(pkg: Package, r: Reader, end: Optional[int] = None) -> dict[str,
                 r.u8()
                 r.i32()
         start = r.pos
-        if size < 0 or start + size > len(r.data):
+        if size < 0 or start + size > r.end:
             raise ReadError(f"property {name} has implausible size {size}")
+        outer, r.end = r.end, start + size  # a value never reads past its own size
+        r.depth += 1
         try:
             value = _read_value(
                 pkg, r, tn, in_container=False, bool_value=bool(flags & _TAG_BOOL_TRUE),
@@ -303,6 +312,9 @@ def read_tagged(pkg: Package, r: Reader, end: Optional[int] = None) -> dict[str,
             )
         except (ReadError, UnicodeDecodeError, IndexError):
             value = Raw(str(tn), r.data[start : start + size])
+        finally:
+            r.end = outer
+            r.depth -= 1
         r.pos = start + size
         if array_index:
             existing = out.get(name)
@@ -315,6 +327,11 @@ def read_tagged(pkg: Package, r: Reader, end: Optional[int] = None) -> dict[str,
         else:
             out[name] = value
     return out
+
+
+def octets(value: Any) -> bytes:
+    """A byte-array property as bytes. Anything else is empty: ``bytes(<a number>)`` would make that many zeros."""
+    return bytes(value) if isinstance(value, list) else b""
 
 
 def export_properties(pkg: Package, export: Export) -> dict[str, Any]:

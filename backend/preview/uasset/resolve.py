@@ -1,8 +1,8 @@
-"""Find a referenced asset when its package was copied under another folder.
+"""From an asset path written in a file to the .uasset on disk.
 
 Assets copied into a project by hand keep the package names they had where they came
-from (``/AthenaSeason5T/EvePort/...``) while living under another folder here
-(``Content/EvePort_RudeLemon/EvePort/...``). What they reference sits at the same place
+from (``/OldProject/Port/...``) while living under another folder here
+(``Content/Copied/Port/...``). What they reference sits at the same place
 relative to them, so a reference is looked up from the referencing file as well.
 """
 
@@ -11,7 +11,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Optional
 
+from .reader import ReadError
+
 Resolver = Callable[[str], Optional[Path]]
+
+
+def asset_under(folder: Path, parts: list[str]) -> Path:
+    """The .uasset at ``parts`` below ``folder``.
+
+    ``parts`` come out of a file, which may be made up: a part that is a drive or a ``\\\\server``
+    share would replace the folder, and only asking Windows whether such a share has the file
+    already signs in to that server. Raises ``ReadError`` for anything but plain names.
+    """
+    if not parts or any(p in ("", ".", "..") or any(c in p for c in "\\:\0") for p in parts):
+        raise ReadError("the asset path is not a path inside a project")
+    return folder.joinpath(*parts).with_suffix(".uasset")
 
 
 def relative_to_package(file: Path, package_name: str, object_path: str) -> Optional[Path]:
@@ -26,7 +40,10 @@ def relative_to_package(file: Path, package_name: str, object_path: str) -> Opti
     folder = file.parent
     for _ in range(len(own) - shared):
         folder = folder.parent
-    candidate = folder.joinpath(*target[shared:]).with_suffix(".uasset")
+    try:
+        candidate = asset_under(folder, target[shared:])
+    except ReadError:
+        return None
     return candidate if candidate.is_file() else None
 
 

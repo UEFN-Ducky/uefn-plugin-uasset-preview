@@ -1,8 +1,8 @@
 """Interactive Widget Blueprint preview: spec from the .uasset + URLs for its media.
 
-The widget itself is read offline. Supported texture sources and WAV payloads
-are decoded locally when Oodle is available; UEFN exports and thumbnails remain
-fallbacks. Materials still use thumbnails, not a reconstruction of their shaders.
+The widget itself is read offline. A picture is the texture's own source when it can be
+decoded here, else UEFN's export, else the thumbnail saved in its .uasset. UI materials
+are drawn from their node graph in the panel (ui/umg/material.js).
 """
 
 from __future__ import annotations
@@ -14,10 +14,11 @@ import shutil
 from pathlib import Path
 from typing import Any, Optional
 
+from .host import ask_uefn, cache_folder, project_file
 from .paths_plugin import PANEL_UI_HTTP_PORT, PLUGIN_ID, cache_root
 from .thumbnail import embedded_thumbnail_png
 from .uasset import ReadError, load_package
-from .uasset.payload import oodle_available, sound_wav, texture_png
+from .uasset.payload import sound_wav, texture_png
 from .uasset.umg_spec import build_umg_spec, project_resolver
 
 _MEDIA_DIR = "umg"
@@ -47,10 +48,7 @@ def content_dir_of(file: Path) -> Optional[Path]:
 
 def _listener(command: str, payload: dict[str, Any], timeout: float) -> Optional[dict[str, Any]]:
     try:
-        from backend.bridge import post_command_to_listener
-        from frontend.settings import PANEL_LISTENER_PORT
-
-        res = post_command_to_listener(PANEL_LISTENER_PORT, command, payload, timeout=timeout)
+        res = ask_uefn(command, payload, timeout)
         return res if isinstance(res, dict) else None
     except Exception:  # noqa: BLE001 - offline or failed export: the caller falls back
         return None
@@ -136,6 +134,7 @@ def build_preview(file: Path, *, online: bool = False) -> dict[str, Any]:
         spec = build_umg_spec(file, project_resolver(content))
     except ReadError as exc:
         return {"ok": False, "error": str(exc)}
+    cache_folder(_MEDIA_DIR)
     mount = str(spec.get("package") or "").strip("/").split("/", 1)[0]
     counts = {"images_full": 0, "images_thumbnail": 0, "images_missing": 0, "sounds": 0, "sounds_missing": 0}
     for key, asset in spec["assets"].items():
@@ -153,18 +152,14 @@ def build_preview(file: Path, *, online: bool = False) -> dict[str, Any]:
             if path.is_file() and asset.get("class") == "SoundWave":
                 _fill_sound(asset, key, path, mount, online)
             counts["sounds" if asset.get("url") else "sounds_missing"] += 1
-    return {"ok": True, "spec": spec, "media": counts, "listener_online": online,
-            "oodle_available": oodle_available()}
+    return {"ok": True, "spec": spec, "media": counts, "listener_online": online}
 
 
 def load_umg_preview(relative_path: str) -> dict[str, Any]:
-    from frontend.ui_web import project_files as pf
-
     from .service import _listener_online
 
-    rel = (relative_path or "").strip().replace("\\", "/")
     try:
-        file = Path(pf.resolve_project_file_path(rel))
+        file = project_file(relative_path)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
     if not file.is_file():
